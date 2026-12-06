@@ -1048,6 +1048,27 @@ static bool ReadSnapshot(NDS& nds, const std::string& path, uint32_t* frame)
 }
 
 #ifdef SSR_UWP
+// Sleeps for about `seconds`. A UWP app gets Windows' default timer, which ticks every
+// 15.6 ms (SDL raises its resolution only on the desktop), so a plain sleep before the
+// next frame can overrun it by most of a frame; a high-resolution waitable timer does not.
+static void SleepPrecise(double seconds)
+{
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+    static const HANDLE timer = []() {
+        HANDLE t = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        fprintf(stderr, "high-resolution frame timer: %s\n", t ? "yes" : "no (plain sleep)");
+        return t;
+    }();
+    LARGE_INTEGER due;
+    due.QuadPart = -(LONGLONG)(seconds * 1e7); // relative, in 100 ns units
+    if (timer && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE))
+        WaitForSingleObject(timer, INFINITE);
+    else
+        std::this_thread::sleep_for(std::chrono::duration<double>(seconds));
+}
+
 // The first .nds file in dir or (depth levels down) in a folder in it; empty if none.
 static std::wstring FindDevelopmentRom(const std::wstring& dir, int depth)
 {
@@ -3825,7 +3846,11 @@ int main(int argc, char** argv)
                 // Sleep for most of the wait and spin for the last part of a millisecond:
                 // frames then start within a few microseconds of an even 16.7 ms apart.
                 double left = (double)(nextTick - now) / perfFreq;
+#ifdef SSR_UWP
+                if (left > 0.0008) SleepPrecise(left - 0.0006);
+#else
                 if (left > 0.0008) std::this_thread::sleep_for(std::chrono::duration<double>(left - 0.0006));
+#endif
                 while (SDL_GetPerformanceCounter() < nextTick) {}
             }
             else if (now - nextTick > perfFreq / 4) nextTick = now;
